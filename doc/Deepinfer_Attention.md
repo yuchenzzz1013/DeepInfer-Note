@@ -54,21 +54,21 @@ flowchart TD
     G --> H[DeepseekDecoderLayer.forward<br/>decoder_layer.py]
     H --> I[attn_norm_forward]
     I --> J["V4Attention.forward<br/>attn.py:813"]
-    J --> K[Q_A / KV_SWA 投影]
-    K --> L[Q_B + QK-Norm + RoPE]
-    L --> M{存在压缩主 KV?}
-    M -- 否 --> N[仅 SWA / packed metadata]
+    J --> K["Q_A / KV_SWA 投影"]
+    K --> L["Q_B + QK-Norm + RoPE"]
+    L --> M{"存在压缩主 KV?"}
+    M -- 否 --> N["仅 SWA / packed metadata"]
     N --> Q
-    M -- 是 --> O[Compressor + CA store]
+    M -- 是 --> O["Compressor + CA store"]
     O --> P["MQA indexer<br/>logits -> top-k -> slot"]
     P --> Q
-    J --> Q{is_prompt?}
+    J --> Q{"is_prompt?"}
     Q -- prefill --> R["prefill_attn_varlen_sparse"]
     Q -- decode --> S["decode_mla_mqa_sparse"]
     R --> T[FlashMLA]
     S --> T
-    T --> U[Wv FP8 einsum]
-    U --> V[out_proj -> hidden_states]
+    T --> U["Wv FP8 einsum"]
+    U --> V["out_proj -> hidden_states"]
 ```
 
 | 阶段 | 主要位置 | 关键动作 |
@@ -123,7 +123,6 @@ SWA、CA、ICA 的物理布局、量化格式和生命周期不同。理解 Atte
 | `ca_cache` | byte-view `[blocks, ca_tokens_per_block, 1, 288/528] uint8`（FP4/MXFP8 量化配置二选一） | 288/528 为**字节行宽**，按 uint8 view 计；仅覆盖量化配置，BF16 配置行宽更大且随元素维变化 |
 | `ica_cache` | `[blocks, idx_tokens_per_block, 1, index_bytes]` | FP4 index-K |
 | `kv_ca_index` | `[total_q, topk_tokens] int32` | Prefill 为拼接索引；Decode 为物理 slot |
-
 
 ### 3.3 Q 路径
 
@@ -184,20 +183,20 @@ attn_output（reshape/flatten 后：`[total_q, n_wv_group, head_per_group * head
 
 ```mermaid
 flowchart TD
-    H[当前 hidden] --> C[Compressor<br/>A / Gate -> norm -> RoPE]
-    C --> C1[CA token]
-    C --> C2[pre-RoPE KV]
+    H["当前 hidden"] --> C["Compressor<br/>A / Gate -> norm -> RoPE"]
+    C --> C1["CA token"]
+    C --> C2["pre-RoPE KV"]
     C1 --> CA["ca_cache<br/>分页"]
-    C2 --> K[KProject -> norm -> RoPE -> FP4]
-    K --> IC[ica_cache]
-    Q[Q_B] --> QR[RoPE + FP4 Q]
-    QR --> DL[DeepGEMM MQA logits]
-    WP[weights_proj] --> DL
+    C2 --> K["KProject -> norm -> RoPE -> FP4"]
+    K --> IC["ica_cache"]
+    Q["Q_B"] --> QR["RoPE + FP4 Q"]
+    QR --> DL["DeepGEMM MQA logits"]
+    WP["weights_proj"] --> DL
     IC --> DL
-    DL --> DS[DeepSelect top-k]
+    DL --> DS["DeepSelect top-k"]
     DS --> TK["topk_indices<br/>(logical)"]
     TK --> AE["地址编码层<br/>convert_kv_index + block table 查表"]
-    CA -->|block table| AE
+    CA -->|"block table"| AE
     AE --> PS["物理 slot 编码<br/>(physical_slot)"]
     PS --> FK["FlashMLA decode kernel<br/>+ SWA cache"]
 ```
@@ -244,22 +243,22 @@ Decode 更偏向访存密集，依赖物理 slot 与 paged cache。
 
 ```mermaid
 flowchart TD
-    H["当前 hidden"] --> C["Compressor：A / Gate → norm → RoPE"]
-    C -->|CA token| CA["ca_cache（分页）"]
-    C -->|pre-RoPE KV| K["KProject → norm → RoPE → FP4"]
+    H["当前 hidden"] --> C["Compressor：A / Gate -> norm -> RoPE"]
+    C -->|"CA token"| CA["ca_cache（分页）"]
+    C -->|"pre-RoPE KV"| K["KProject -> norm -> RoPE -> FP4"]
     K --> IC["ica_cache"]
     QB["Q_B"] --> QR["RoPE + FP4 Q"]
-    QR --> IDX["Indexer：logits → top-k"]
+    QR --> IDX["Indexer：logits -> top-k"]
     IC --> IDX
     IDX -->|"topk_indices（逻辑条目号）"| CV["convert_kv_index"]
-    BT[block_table] -->|查表| CV
-    CA -.数据源.-> CV
+    BT["block_table"] -->|"查表"| CV
+    CA -. "数据源" .-> CV
     CV -->|"物理 slot 编码"| FM["FlashMLA sparse kernel"]
     QR --> FM
     CA --> FM
     FM --> WV["Wv（FP8 einsum）"]
     WV --> OP["out_proj"]
-
+```
 
 索引评分逻辑大致为：
 
@@ -276,7 +275,6 @@ Prefill 和 Decode 的索引输出语义不同：
 | 无效位置 | 标记为 `-1` | 转换时保留 `-1` | kernel 不做上界检查，需正确跳过 |
 
 > 供 FlashMLA 的是**转换后的 `slot_indices`**，不是索引器原始的 `topk_indices`。6.3 中 `block_table` 入参可为空，不代表地址翻译被跳过——页块索引已折进 `indices`（见 5.2.1）。
-
 
 Prefill 的 `indices` 是**相对于当前连续 KV 工作区的逻辑位置**；Decode 的 `indices` 是已经过 `convert_kv_index` + block table 转换的**物理 slot 编码**（`页块索引 × block_size + 块内偏移`），直接供 TMA 使用。两者都叫 `indices`，但编码域不同，排查 top-k 错位时须先确认当前处于哪种编码域。无效值统一为 `-1`：kernel 侧不做上界检查，`-1` 是必须严格保证的安全契约而非可选优化，越界值会导致 TMA 非法访存。
 
@@ -298,9 +296,9 @@ flowchart TD
     subgraph L3["机械层：FlashMLA kernel"]
         C0["按 slot 经 TMA 取数"] --> C1["无效项 = -1，跳过"]
     end
-    BT["ca_cache block_table"] -.-> L2
-    L3 -. "slot 越界 = 非法访存，kernel 不做上界检查" .-> X["安全契约"]
-
+    BT["ca_cache block_table"] -.-> B0
+    C1 -. "slot 越界 = 非法访存，kernel 不做上界检查" .-> X["安全契约"]
+```
 
 - **Prefill：不调用 decode 的那套 `convert_kv_index`。** Prefill 最终写入 `indices` 的必须是**拼接 KV 工作区内的逻辑偏移**。若索引器直接给出工作区逻辑索引，则无需任何加法（表现为“恒等”）；若索引器给出的是 **CA 段内条目号**，而工作区前面还有 SWA cached / SWA current 段，则必须在 **prefill 索引拼接 / 工作区构造阶段**加段偏移（`+ total_k_swa_cached + total_k_swa_cur`）——这个加法发生在索引拼接阶段，不是调用 decode 的地址翻译函数。这正是“逻辑 vs 物理”的粗略二分在 prefill 下容易看漏的地方。
 - **Decode：必须经 block table。** top-k 选出的压缩条目号要先查 block table 得到页块，再拼块内偏移，才是 FlashMLA 可用的物理 slot 编码。稀疏模式下 `block_table` 入参可以为 `None`，是因为页块索引已经折进 `indices` 里，而不是“没做翻译”。
@@ -562,4 +560,3 @@ cache store 与 kernel load 可能处于不同 stream，同步点需要显式确
 - **YoCo**：consumer 层可共享 hidden / CA，增加 cache / share / metadata 复杂度。
 - **CUDA Graph**：decode metadata / graph timer 存在；padding、shape 变化、batch-invariant 可能影响路径与重捕获。
 - **DFlash**：属独立入口，与 Attention 路径的关系以实际调用点为准。
-
