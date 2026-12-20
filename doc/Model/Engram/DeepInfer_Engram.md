@@ -394,15 +394,15 @@ EngramRuntime.initialize：
 
 ```mermaid
 flowchart TD
-    A[CompressedTokenizer.encode\n图像/越界 → -1] --> B[gather_engram_tokens_zos\n[1, max_ngram_size]]
-    B --> C[NgramHashMapping 取模+offsets\ntable ids [1,H]]
-    C --> D[EngramRuntime.fetch\n提前发起 All-to-All]
-    D -->|期间| E[主干算 attention/FFN\n通信被掩盖]
-    D --> F[hook 取回本 rank 行]
-    E --> G[fused_kv_projection → unflatten]
+    A["CompressedTokenizer.encode\n图像/越界 → -1"] --> B["gather_engram_tokens_zos\n[1, max_ngram_size]"]
+    B --> C["NgramHashMapping 取模+offsets\ntable ids [1,H]"]
+    C --> D["EngramRuntime.fetch\n提前发起 All-to-All"]
+    D -->|期间| E["主干算 attention/FFN\n通信被掩盖"]
+    D --> F["hook 取回本 rank 行"]
+    E --> G["fused_kv_projection → unflatten"]
     F --> G
-    G --> H[engram_gate_fwd\ninplace 更新 hidden]
-    H --> I{下一层?}
+    G --> H["engram_gate_fwd\ninplace 更新 hidden"]
+    H --> I{"下一层?"}
     I -->|图像位置跳过门控| A
     I -->|继续| A
 ```
