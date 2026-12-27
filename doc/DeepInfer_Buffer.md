@@ -23,30 +23,28 @@ DeepInfer 的交互可拆分为五条路径；其中并非每条都是严格意�
 
 ```mermaid
 flowchart LR
-  API[离线 API\nadd_request] --> SEQ[Sequence]
-  SEQ --> SCH[C++ Scheduler]
-  SCH --> PIN[pinned host metadata]
-  PIN --> CS[copy stream]
-  CS --> DEV[device tensors]
-  DEV --> MODEL[模型执行]
-  MODEL --> CP[CP bucket]
-  MODEL --> EP[EP / SymmBuffer]
-  MODEL --> KV[KV / SWA / state]
-  CP --> OUT[采样与后处理]
+  API["离线 API<br/>add_request"] --> SEQ["Sequence"]
+  SEQ --> SCH["C++ Scheduler"]
+  SCH --> PIN["pinned host metadata"]
+  PIN --> CS["copy stream"]
+  CS --> DEV["device tensors"]
+  DEV --> MODEL["模型执行"]
+  MODEL --> CP["CP bucket"]
+  MODEL --> EP["EP 或 SymmBuffer"]
+  MODEL --> KV["KV 或 SWA 或 state"]
+  CP --> OUT["采样与后处理"]
   EP --> OUT
   KV --> OUT
-  OUT --> REL[DeferredRelease]
+  OUT --> REL["DeferredRelease"]
   REL --> SCH
 
-  CTRL[Python 控制对象] --> PICKLE[8B length + pickle]
-  PICKLE --> SHM[SHM SPMC ring]
-  SHM --> WORKER[Worker ranks]
+  CTRL["Python 控制对象"] --> PICKLE["8B length 加 pickle"]
+  PICKLE --> SHM["SHM SPMC ring"]
+  SHM --> WORKER["Worker ranks"]
 
-  EPLB[EPLB 权重重排] --> MIRROR[IPC / SHMEM mirror]
-  EPLB --> P2P[P2P recv buffer]
+  EPLB["EPLB 权重重排"] --> MIRROR["IPC 或 SHMEM mirror"]
+  EPLB --> P2P["P2P recv buffer"]
 
-  classDef data fill:#e8f4ff,stroke:#3973ac;
-  classDef ctrl fill:#fff4e5,stroke:#c77c11;
   classDef buf fill:#eef7e6,stroke:#5f8f3e;
   class PIN,CS,DEV,CP,EP,KV,SHM,MIRROR,P2P buf;
 ```
@@ -98,17 +96,17 @@ sequenceDiagram
   participant H as Pinned Host
   participant C as Copy Stream
   participant G as Compute Stream
-  participant M as CP / EP
+  participant M as CP 或 EP
   participant O as Output
 
   U->>E: add_request(tokens, params)
   E->>S: Sequence 入队
-  S->>H: 写 metadata / block table
+  S->>H: 写 metadata 或 block table
   H->>C: 小包合并或大包批量 H2D
   C-->>G: record event
-  G->>M: all-gather / dispatch
-  M-->>G: handle / event
-  G->>O: sampling + 后处理
+  G->>M: all-gather 或 dispatch
+  M-->>G: handle 或 event
+  G->>O: sampling 加后处理
   O-->>E: RequestOutput
   Note over O,E: DeferredRelease 在后续同步点回收
 ```
@@ -148,22 +146,26 @@ sequenceDiagram
 
 ```mermaid
 flowchart TB
-  subgraph P0[导出进程 / rank 0]
-    T[原 device tensor\n连续 storage]
-    H[export handle + shape/dtype]
+  subgraph P0["导出进程 rank 0"]
+    T["原 device tensor<br/>连续 storage"]
+    H["export handle<br/>shape 与 dtype"]
     T --> H
   end
-  subgraph P1[导入进程 / rank 1]
-    M[open handle]
-    V[本地 tensor view]
+
+  subgraph P1["导入进程 rank 1"]
+    M["open handle"]
+    V["本地 tensor view"]
     M --> V
   end
-  H -->|broadcast handle| M
-  V -.读取.-> T
-  C[close] --> M
-  Note over C,T: close 不释放 T<br/>原 owner 仍负责 storage
 
-  classDef owner fill:#fff0f0,stroke:#b44;
+  H -->|"broadcast handle"| M
+  V -.->|"读取"| T
+  C["close"] --> M
+  N["close 不释放 T<br/>原 owner 仍负责 storage"]
+  C --> N
+  T --> N
+
+  classDef owner fill:#fff0f0,stroke:#b44444;
   classDef view fill:#eef7ff,stroke:#3973ac;
   class T,H owner;
   class M,V view;
@@ -217,17 +219,17 @@ ring 的可用空间由 writer 累计位置和**最慢 reader**的累计消费�
 
 ```mermaid
 flowchart LR
-  W[rank0 writer] -->|reserve / wait free| RING[(SHM ring)]
-  RING -->|release publish| R1[reader rank1]
-  RING -->|release publish| R2[reader rank2]
-  R1 -->|consume cursor| RING
-  R2 -->|consume cursor| RING
-  RING --> P[8B length + pickle]
-  P --> OBJ[反序列化对象]
-  Note[capacity 是并发未消费字节\n最慢 reader 决定背压]
+  W["rank0 writer"] -->|"reserve 或 wait free"| RING[("SHM ring")]
+  RING -->|"release publish"| R1["reader rank1"]
+  RING -->|"release publish"| R2["reader rank2"]
+  R1 -->|"consume cursor"| RING
+  R2 -->|"consume cursor"| RING
+  RING --> P["8B length 加 pickle"]
+  P --> OBJ["反序列化对象"]
+  N["capacity 是并发未消费字节<br/>最慢 reader 决定背压"]
 
   classDef ring fill:#f4f0ff,stroke:#7755aa;
-  class RING,P ring;
+  class RING,P,N ring;
 ```
 
 ## 5. 模型数据面：CP bucket、EP handle、SymmBuffer、Engram
@@ -254,8 +256,8 @@ stateDiagram-v2
   Launch --> Wait: BucketBuffer.all_gather
   Wait --> Consume: 得到 gathered view
   Consume --> CopyOut: copy_all_gather_result
-  CopyOut --> Exit: record event / consumer wait
-  Exit --> Idle: 清引用，bucket 可复用
+  CopyOut --> Exit: record event 或 consumer wait
+  Exit --> Idle: 清引用且 bucket 可复用
   Consume --> Escape: 跨 session 保存 view
   Escape --> [*]: 数据可能被覆盖
 ```
@@ -328,19 +330,19 @@ MoE 权重会从 HF layout 转成 runtime packed layout；FP4/FP8 还生成 scal
 
 ```mermaid
 flowchart TB
-  SEQ[Sequence] --> BT[block table]
-  BT --> CAB[compressed KV blocks]
-  BT --> ICB[index KV blocks]
-  SEQ --> SID[state_id]
-  SID --> SWA[SWA ring slot]
-  SID --> ST[compression state slot]
-  BM[BlockManager] --> CAB
+  SEQ["Sequence"] --> BT["block table"]
+  BT --> CAB["compressed KV blocks"]
+  BT --> ICB["index KV blocks"]
+  SEQ --> SID["state_id"]
+  SID --> SWA["SWA ring slot"]
+  SID --> ST["compression state slot"]
+  BM["BlockManager"] --> CAB
   BM --> ICB
-  SM[state manager] --> SWA
+  SM["state manager"] --> SWA
   SM --> ST
-  PIN[pin_blocks] --> CAB
+  PIN["pin_blocks"] --> CAB
   PIN --> ICB
-  EVT[clone done event] --> PIN
+  EVT["clone done event"] --> PIN
 
   classDef kv fill:#e8f4ff,stroke:#3973ac;
   classDef state fill:#fff4e5,stroke:#c77c11;
@@ -366,15 +368,15 @@ EPLB 有两层完全不同的事情：
 
 ```mermaid
 flowchart LR
-  OLD[旧 physical map] --> PLAN[生成 copy/read/fill 计划]
-  NEW[新 logical→physical map] --> PLAN
-  PLAN --> LOCAL[卡内 copy / fill]
-  PLAN --> IPC[IPC peer mirror]
-  PLAN --> UDMA[SHMEM / UDMA]
-  PLAN --> P2P[临时 recv buffer]
-  P2P --> WAIT[wait 完成]
-  WAIT --> WRITE[copy 回 weight]
-  LOCAL --> DONE[新权重布局可用]
+  OLD["旧 physical map"] --> PLAN["生成 copy、read、fill 计划"]
+  NEW["新 logical 到 physical map"] --> PLAN
+  PLAN --> LOCAL["卡内 copy 或 fill"]
+  PLAN --> IPC["IPC peer mirror"]
+  PLAN --> UDMA["SHMEM 或 UDMA"]
+  PLAN --> P2P["临时 recv buffer"]
+  P2P --> WAIT["wait 完成"]
+  WAIT --> WRITE["copy 回 weight"]
+  LOCAL --> DONE["新权重布局可用"]
   IPC --> DONE
   UDMA --> DONE
   WRITE --> DONE
@@ -403,5 +405,3 @@ flowchart LR
 - **Rendezvous**：建立分布式通信组的地址交换；`tcp://` init 不代表推理数据走 TCP。
 - **mirror**：可能是逐层复用的映射，不是完整权重副本。
 - **block table**：复用的是 block，不代表 tensor storage 可立即归还给驱动。
-
-
